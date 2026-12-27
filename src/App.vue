@@ -1,223 +1,138 @@
 <script setup lang="ts">
-
+import { onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import UserInfo from './interface/UserInfo.ts';
-import { ref, VueElement } from 'vue'
-import { reactive, toRefs } from 'vue'
-const state = reactive({
-  circleUrl:
-    'https://cube.elemecdn.com/3/7c/3ea6beec64369c2642b92c6726f1epng.png',
-  squareUrl:
-    'https://cube.elemecdn.com/9/c2/f0ee8a3c7c9638a54940382568c9dpng.png',
-  sizeList: ['small', '', 'large'] as const,
-})
+import type UserInfo from './interface/UserInfo'
 
-let userInfo = ref<UserInfo|null>(null)
-const gamePath = ref('')
-const successMessage = ref('')
-const errorMessage = ref('')
+interface Source { file: string; count: number; game_count: number; supplemented: number; warnings: string[] }
+interface Result { ward: string | null; voice: boolean; matched: number; keys: number; game: number; local: number; skipped: string[] }
 
-function clearMessages() {
-  successMessage.value = ''
-  errorMessage.value = ''
-}
+const user = ref<UserInfo>()
+const source = ref<Source>()
+const dev = import.meta.env.DEV
+const confirmBackup = ref(false)
+const saving = ref(false)
+const busy = ref(false)
+const message = ref('')
+const failed = ref(false)
+const skipped = ref<string[]>([])
+const needsAdmin = ref(false)
+const fileError = ref('')
 
-async function backupConfigs() {
-  clearMessages()
+async function readSource() {
+  source.value = undefined
+  fileError.value = ''
   try {
-    await invoke('backup_configs', { gamePath: gamePath.value })
-    successMessage.value = '配置文件已保存到当前目录'
+    source.value = await invoke<Source>('sync_source')
   } catch (e) {
-    errorMessage.value = '保存失败：' + e
+    fileError.value = String(e)
   }
 }
 
-async function init() {
-  clearMessages()
+async function run(action: 'refresh' | 'sync' | 'restart' | 'backup') {
+  if (busy.value) return
+  confirmBackup.value = false
+  saving.value = action === 'backup'
+  busy.value = true
+  message.value = ''
+  skipped.value = []
+  failed.value = false
   try {
-    userInfo = await invoke('init')
-    console.log(`testTag userInfo:${userInfo}`);
-    
-  } catch (e) {
-    errorMessage.value = '初始化失败：' + e
-  }
-}
-async function restoreConfigs() {
-  clearMessages()
-  try {
-    await invoke('restore_configs', { gamePath: gamePath.value })
-    successMessage.value = '配置文件已恢复到游戏目录'
-  } catch (e) {
-    errorMessage.value = '恢复失败：' + e
-  }
-
-}
-
-// 后面会帮你写自动检测路径逻辑
-async function detectPath() {
-  clearMessages()
-  try {
-    const path = await invoke('find_lol_root') as string;
-    if (path) {
-      gamePath.value = path
-      successMessage.value = '自动检测到游戏路径：' + path
-    } else {
-      errorMessage.value = '自动检测失败，请手动填写'
+    if (action === 'restart') {
+      await invoke('restart_for_client')
+    } else if (action === 'refresh') {
+      needsAdmin.value = false
+      user.value = undefined
+      await readSource()
+      user.value = await invoke<UserInfo>('player')
+    } else if (action === 'backup' && user.value) {
+      source.value = await invoke<Source>('backup_settings', { id: user.value.id })
+      fileError.value = ''
+      message.value = '已备份 ' + source.value.count + ' 项按键和 ' + source.value.game_count + ' 项游戏设置'
+      if (source.value.supplemented) message.value += '，其中 ' + source.value.supplemented + ' 项按键来自本机文件'
+      skipped.value = source.value.warnings || []
+    } else if (action === 'sync' && source.value) {
+      const result = await invoke<Result>('sync_settings', { id: user.value?.id ?? null, file: source.value.file })
+      const summary: string[] = []
+      if (source.value.count) summary.push('文件已核对 ' + source.value.count + ' 项按键，更新 ' + result.keys + ' 项')
+      if (result.game) summary.push('已更新 ' + result.game + ' 项游戏设置')
+      if (result.local) summary.push('已补齐 ' + result.local + ' 项画面设置')
+      message.value = summary.join('。') || '已匹配的设置无变化'
+      if (result.ward != null) message.value += '。这里有敌方眼位已核对 ' + (result.ward || '未绑定')
+      if (result.voice) message.value += '。已清除语音配置中的冲突键'
+      if (!result.matched && result.skipped.length) message.value = '本次没有可确认的设置'
+      skipped.value = result.skipped
+      await readSource()
     }
   } catch (e) {
-    errorMessage.value = '检测路径失败：' + e
+    if (String(e) === 'LCU_ADMIN_REQUIRED') {
+      needsAdmin.value = true
+      user.value = undefined
+    } else {
+      const offline = action === 'refresh' && source.value?.count && String(e).includes('未检测到客户端')
+      message.value = offline ? '未登录时可直接恢复本机按键，登录后可同步其他设置。' : String(e)
+      failed.value = !offline
+    }
+  } finally {
+    busy.value = false
   }
 }
-
+onMounted(() => run('refresh'))
 </script>
 
 <template>
-  <main class="container">
-    <div class="block">
-      <el-avatar :size="50" :src="state.circleUrl" />
-    </div>
-    <span>
-      <el-text :title="name">欢迎！</el-text>
-      <h1>英雄联盟配置管理工具</h1>
-    </span>
-
-
-    <button type="button" @click="init">init</button>
-
-    <span style="box-sizing: border-box;width: 100%; ">
-      <label style="">英雄联盟安装目录：</label>
-      <input style="display: inline-block; width: 60%; " v-model="gamePath"
-        placeholder="例如 C:\Riot Games\League of Legends" />
-    </span>
-
-    <div>
-      <button @click="detectPath" style="flex-shrink: 0;">自动检测路径</button>
-    </div>
-
-
-
-    <div>
-      <button @click="backupConfigs" :disabled="!gamePath">保存配置（备份）</button>
-      <button @click="restoreConfigs" :disabled="!gamePath" style="margin-left: 20px;">恢复配置（覆盖）</button>
-    </div>
-
-    <div style="margin-top: 20px; color: green;">{{ successMessage }}</div>
-    <div style="margin-top: 20px; color: red;">{{ errorMessage }}</div>
+  <main>
+    <header>
+      <div>
+        <small>LEAGUE OF LEGENDS</small>
+        <h1>配置同步</h1>
+      </div>
+      <div class="identity">
+        <div class="portrait">
+          <img v-if="user?.icon" :src="user.icon" alt="玩家头像" @error="user.icon = null" />
+          <span v-else>{{ user?.name.slice(0,1) || '—' }}</span>
+        </div>
+        <div><b>{{ user?.name || (busy ? '正在连接…' : '未连接') }}</b>
+          <small>{{ user ? '当前玩家' : '英雄联盟客户端' }}</small>
+        </div>
+        <button :disabled="busy" @click="run('refresh')">刷新</button>
+      </div>
+    </header>
+    <article class="sync">
+      <template v-if="needsAdmin">
+        <h2>客户端正以管理员权限运行</h2>
+        <p>可用普通权限重新启动 WeGame 和游戏，或经 Windows 授权重启工具。</p>
+        <button v-if="!dev" class="gold" :disabled="busy" @click="run('restart')">以管理员身份重启工具</button>
+        <p v-else>开发模式下请使用正式版 EXE 进行连接。</p>
+      </template>
+      <template v-if="!needsAdmin || source?.count">
+        <small>本机文件改键 · EXE 同目录方案</small>
+        <h2>{{ source?.file || (busy ? '正在读取…' : '尚无可用配置') }}</h2>
+        <p v-if="source">{{ source.count }} 项按键 · {{ source.game_count }} 项游戏设置
+          <strong v-if="!source.game_count">（仅按键）</strong>
+          <strong v-else-if="!source.count">（不含按键）</strong> · {{ user ? '应用到 ' + user.name : '未连接时仅写本机按键' }}</p>
+        <p v-else>{{ fileError }}</p>
+        <button class="gold sync-button" :disabled="busy || !source || (!user && !source.count) || confirmBackup" @click="run('sync')">
+          {{ busy && !saving ? '正在同步…' : user ? '一键同步配置' : '仅同步本机按键' }}
+        </button>
+        <div v-if="confirmBackup" class="backup">
+          <span>保存当前账号配置到 settings.json？同名方案将被覆盖。</span>
+          <button @click="confirmBackup = false">取消</button>
+          <button @click="run('backup')">确认覆盖</button>
+        </div>
+        <button v-else-if="user" class="backup" :disabled="busy || !user"
+          @click="source?.file === 'settings.json' || !source ? (confirmBackup = true) : run('backup')">
+          {{ saving && busy ? '正在备份…' : '备份当前账号配置' }}
+        </button>
+      </template>
+      <p role="status" :class="{failed}">{{ message }}</p>
+      <p v-if="skipped.some(item => item.includes('这里有敌方眼位'))" class="failed">
+        {{ skipped.find(item => item.includes('这里有敌方眼位')) }}
+      </p>
+      <details v-if="skipped.length">
+        <summary>{{ skipped.length }} 项跳过或未确认，展开查看原因</summary>
+        <div>{{ skipped.join('、') }}</div>
+      </details>
+    </article>
   </main>
 </template>
-
-<style scoped></style>
-
-<style>
-:root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
-}
-
-.container {
-  margin: auto;
-  display: flex;
-  flex-direction: column;
-  text-align: center;
-  gap: 10px;
-  width: 80vw;
-}
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
-}
-
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
-}
-
-.row {
-  display: flex;
-  justify-content: center;
-}
-
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-
-a:hover {
-  color: #535bf2;
-}
-
-h1 {
-  text-align: center;
-}
-
-input,
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
-}
-
-button {
-  cursor: pointer;
-}
-
-button:hover {
-  border-color: #396cd8;
-}
-
-button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
-}
-
-input,
-button {
-  outline: none;
-}
-
-#greet-input {
-  margin-right: 5px;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #f6f6f6;
-    background-color: #2f2f2f;
-  }
-
-  a:hover {
-    color: #24c8db;
-  }
-
-  input,
-  button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
-  }
-
-  button:active {
-    background-color: #0f0f0f69;
-  }
-}
-</style>
+<style src="./style.css"></style>

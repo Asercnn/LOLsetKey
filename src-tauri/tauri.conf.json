@@ -12,9 +12,9 @@
   "app": {
     "windows": [
       {
-        "title": "修改英雄联盟配置",
-        "width": 600,
-        "height": 400
+        "title": "英雄联盟配置同步",
+        "width": 700,
+        "height": 510, "minWidth": 580, "minHeight": 460
       }
     ],
     "security": {

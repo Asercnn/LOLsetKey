@@ -2035,6 +2035,8 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "walkdir",
+ "windows-sys 0.59.0",
+ "winreg",
 ]
 
 [[package]]
